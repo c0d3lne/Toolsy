@@ -733,6 +733,8 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        if self.checker_page:
+            self.checker_page.cancel_profile_lookup()
         if self.settings.get("remember_window_size", True):
             self.settings["window_width"] = self.width()
             self.settings["window_height"] = self.height()
