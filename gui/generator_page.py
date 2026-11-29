@@ -13,10 +13,14 @@ class NameGeneratorPage(QWidget):
 
     names_ready_for_checker = Signal(list)
 
+    MAX_ATTEMPTS_PER_NAME = 200
+
     def __init__(self):
         super().__init__()
 
         self.generated_names = []
+        # Every name made this session. Stops repeats until Clear History.
+        self.session_names = set()
 
         self.clean_words = [
             "Shadow", "Velvet", "Hollow", "Phantom",
@@ -25,7 +29,11 @@ class NameGeneratorPage(QWidget):
             "Midnight", "Vortex", "Frost", "Venom",
             "Orbit", "Nova", "Solar", "Cipher",
             "Havoc", "Royal", "Scarlet", "Obsidian",
-            "Blaze", "Arctic", "Legend", "Mystic"
+            "Blaze", "Arctic", "Legend", "Mystic",
+            "Thunder", "Iron", "Stone", "Wolf",
+            "Dragon", "Titan", "Comet", "Lunar",
+            "Rogue", "Demon", "Spectre", "Saber",
+            "Falcon", "Hawk", "Cobalt", "Ember",
         ]
 
         self.short_names = [
@@ -34,15 +42,27 @@ class NameGeneratorPage(QWidget):
             "Kova", "Raze", "Viro", "Xeno",
             "Navi", "Zavi", "Ryn", "Kiro",
             "Luno", "Vano", "Zora", "Aven",
-            "Nyx", "Koda", "Rex"
+            "Nyx", "Koda", "Rex", "Tavi",
+            "Juno", "Brix", "Myro", "Sable",
         ]
 
         self.leet_words = [
             "tool", "next", "nitr", "ghost",
             "shadow", "venom", "cyber", "zero",
             "elite", "vortex", "hacker", "frost",
-            "storm", "phantom", "reaper", "pixel"
+            "storm", "phantom", "reaper", "pixel",
+            "blaze", "raven", "titan", "cobra",
+            "lunar", "comet", "saber", "rogue",
         ]
+
+        self.leet_map = {
+            "a": ["4", "@"],
+            "e": ["3"],
+            "i": ["1", "!"],
+            "o": ["0"],
+            "s": ["5", "$"],
+            "t": ["7"],
+        }
 
         self.init_ui()
 
@@ -119,10 +139,14 @@ class NameGeneratorPage(QWidget):
         clear_button = QPushButton("Clear")
         clear_button.clicked.connect(self.clear_results)
 
+        clear_history_button = QPushButton("Clear History")
+        clear_history_button.clicked.connect(self.clear_history)
+
         buttons.addWidget(copy_selected)
         buttons.addWidget(copy_all)
         buttons.addWidget(self.send_to_checker_button)
         buttons.addWidget(clear_button)
+        buttons.addWidget(clear_history_button)
 
         layout.addLayout(buttons)
 
@@ -134,31 +158,27 @@ class NameGeneratorPage(QWidget):
             )
 
         elif category == "Clean":
-            return random.choice(self.clean_words)
+            first, second = random.sample(self.clean_words, 2)
+            return random.choice([first, first + second, first + second[:3]])
 
         elif category == "Short":
-            return random.choice(self.short_names)
+            first, second = random.sample(self.short_names, 2)
+            return random.choice([first + second[:2], first[:2] + second])
 
         elif category == "Leetspeak":
 
             word = random.choice(self.leet_words)
-
-            substitutions = {
-                "a": "4",
-                "e": "3",
-                "i": "1",
-                "o": "0",
-                "s": "5",
-                "t": "7"
-            }
-
             result = ""
 
             for character in word:
-                if character in substitutions and random.random() < 0.8:
-                    result += substitutions[character]
+                options = self.leet_map.get(character)
+                if options and random.random() < 0.6:
+                    result += random.choice(options)
                 else:
                     result += character
+
+            if random.random() < 0.5:
+                result += str(random.randint(1, 99))
 
             return result
 
@@ -173,7 +193,8 @@ class NameGeneratorPage(QWidget):
         self.results_list.clear()
 
         attempts = 0
-        maximum_attempts = quantity * 20
+        maximum_attempts = quantity * self.MAX_ATTEMPTS_PER_NAME
+        this_batch = set()
 
         while (
             len(self.generated_names) < quantity
@@ -181,16 +202,27 @@ class NameGeneratorPage(QWidget):
         ):
 
             name = self.create_name(category)
+            key = name.casefold()
 
-            if name.lower() not in [
-                existing.lower() for existing in self.generated_names
-            ]:
+            if key not in this_batch and key not in self.session_names:
+                this_batch.add(key)
                 self.generated_names.append(name)
 
             attempts += 1
 
+        self.session_names.update(this_batch)
+
         for name in self.generated_names:
             self.results_list.addItem(QListWidgetItem(name))
+
+        if len(self.generated_names) < quantity:
+            QMessageBox.information(
+                self,
+                "Not Enough New Names",
+                f"Only {len(self.generated_names)} new names were found in "
+                f"'{category}'. Try another category, or click Clear History."
+            )
+
         self.send_to_checker_button.setEnabled(bool(self.generated_names))
 
     def send_to_checker(self):
@@ -246,3 +278,12 @@ class NameGeneratorPage(QWidget):
         self.generated_names.clear()
         self.results_list.clear()
         self.send_to_checker_button.setEnabled(False)
+
+    def clear_history(self):
+
+        self.session_names.clear()
+        QMessageBox.information(
+            self,
+            "History Cleared",
+            "Names can now be generated again."
+        )

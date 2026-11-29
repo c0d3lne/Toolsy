@@ -4,14 +4,14 @@ import ssl
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QLineEdit, QTableWidget, QTableWidgetItem,
     QFileDialog, QMessageBox, QHeaderView, QAbstractItemView,
-    QComboBox
+    QComboBox, QProgressBar, QCheckBox,
 )
 
 PROJECT_PATH = Path(__file__).resolve().parent.parent
@@ -19,6 +19,8 @@ PROXY_FILE = PROJECT_PATH / "data" / "proxies.json"
 TEST_HOST = "api.ipify.org"
 TEST_PORT = 443
 TEST_PATH = "/?format=json"
+TIMEOUT_SECONDS = 5          # was 10; dead proxies now fail faster
+SAVE_EVERY = 10              # save file every 10 results, not every one
 SUPPORTED_SCHEMES = {
     "http": "HTTP",
     "https": "HTTPS",
@@ -53,7 +55,7 @@ def proxy_protocol(proxy_url):
     return SUPPORTED_SCHEMES.get(urlsplit(proxy_url).scheme.lower(), "Unknown")
 
 
-def test_http_proxy(proxy_url):
+def check_http_proxy(proxy_url):
     handler = urllib.request.ProxyHandler({
         "http": proxy_url,
         "https": proxy_url,
@@ -63,15 +65,15 @@ def test_http_proxy(proxy_url):
         "https://api.ipify.org?format=json",
         headers={"User-Agent": "Toolsy-Proxy-Tester/2.0"}
     )
-    with opener.open(request, timeout=10) as response:
+    with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
         if response.status == 200:
             response.read(256)
             return True, "HTTPS connection successful"
         return False, f"HTTP response: {response.status}"
 
 
-def test_socks_proxy(proxy_url):
-    # PySocks is installed separately and loaded only for SOCKS proxy tests.
+def check_socks_proxy(proxy_url):
+    # PySocks is installed separately and loaded only for SOCKS proxy checks.
     try:
         import socks
     except ImportError:
@@ -100,7 +102,7 @@ def test_socks_proxy(proxy_url):
             username=username,
             password=password,
         )
-        connection.settimeout(10)
+        connection.settimeout(TIMEOUT_SECONDS)
         connection.connect((TEST_HOST, TEST_PORT))
         secure = ssl.create_default_context().wrap_socket(
             connection, server_hostname=TEST_HOST
@@ -124,13 +126,14 @@ def test_socks_proxy(proxy_url):
             pass
 
 
-def test_proxy_connection(proxy_url):
+def check_proxy_connection(proxy_url):
+    """Check one proxy. Returns (working, message). Never raises."""
     try:
         parsed = urlsplit(proxy_url)
         if parsed.scheme.lower() in ("http", "https"):
-            return test_http_proxy(proxy_url)
+            return check_http_proxy(proxy_url)
         if parsed.scheme.lower() in ("socks4", "socks4a", "socks5", "socks5h"):
-            return test_socks_proxy(proxy_url)
+            return check_socks_proxy(proxy_url)
         return False, "Unsupported proxy protocol"
     except Exception as error:
         message = str(error).strip() or error.__class__.__name__
@@ -138,19 +141,28 @@ def test_proxy_connection(proxy_url):
 
 
 class ProxyTestWorker(QThread):
-    progress = Signal(int, bool, str)
-    finished_count = Signal()
+    """Tests proxies one at a time in the background. Can be asked to stop."""
 
-    def __init__(self, proxies, indexes):
+    progress = Signal(int, bool, str)   # list index, working, message
+    finished_count = Signal(bool)       # True if stopped early
+
+    def __init__(self, jobs):
         super().__init__()
-        self.proxies = proxies
-        self.indexes = indexes
+        self.jobs = list(jobs)          # list of (index, address) copies
+        self._stop_requested = False
+
+    def request_stop(self):
+        self._stop_requested = True
 
     def run(self):
-        for index in self.indexes:
-            working, message = test_proxy_connection(self.proxies[index]["address"])
+        stopped = False
+        for index, address in self.jobs:
+            if self._stop_requested:
+                stopped = True
+                break
+            working, message = check_proxy_connection(address)
             self.progress.emit(index, working, message)
-        self.finished_count.emit()
+        self.finished_count.emit(stopped)
 
 
 class ProxyManagerPage(QWidget):
@@ -160,9 +172,14 @@ class ProxyManagerPage(QWidget):
         self.worker = None
         self._rotation_index = -1
         self.current_proxy = None
+        self.test_total = 0
+        self.test_done = 0
+        self.test_working = 0
         self.load_proxies()
         self.build_ui()
         self.refresh_table()
+
+    # UI
 
     def build_ui(self):
         layout = QVBoxLayout(self)
@@ -210,6 +227,7 @@ class ProxyManagerPage(QWidget):
         entry_row.addWidget(add_button)
         entry_row.addWidget(import_button)
         add_layout.addLayout(entry_row)
+
         rotation_row = QHBoxLayout()
         self.next_proxy_button = QPushButton("Next Working Proxy")
         self.next_proxy_button.clicked.connect(self.select_next_working_proxy)
@@ -247,10 +265,14 @@ class ProxyManagerPage(QWidget):
             "SOCKS5", "SOCKS5 (remote DNS)"
         ])
         self.protocol_filter.currentIndexChanged.connect(self.refresh_table)
+        self.skip_tested = QCheckBox("Only test untested proxies")
+        self.skip_tested.setChecked(False)
         self.test_filtered_button = QPushButton("Test Filtered")
         self.test_filtered_button.clicked.connect(self.test_filtered)
         filter_row.addWidget(filter_label)
         filter_row.addWidget(self.protocol_filter)
+        filter_row.addSpacing(15)
+        filter_row.addWidget(self.skip_tested)
         filter_row.addStretch()
         filter_row.addWidget(self.test_filtered_button)
         list_layout.addLayout(filter_row)
@@ -273,13 +295,22 @@ class ProxyManagerPage(QWidget):
             )
         list_layout.addWidget(self.table, 1)
 
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setVisible(False)
+        self.progress_bar.setTextVisible(True)
+        list_layout.addWidget(self.progress_bar)
+
         row_one = QHBoxLayout()
         self.test_all_button = QPushButton("Test All")
         self.test_all_button.clicked.connect(self.test_all)
         self.test_selected_button = QPushButton("Test Selected")
         self.test_selected_button.clicked.connect(self.test_selected)
+        self.stop_button = QPushButton("Stop Testing")
+        self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(self.stop_testing)
         row_one.addWidget(self.test_all_button)
         row_one.addWidget(self.test_selected_button)
+        row_one.addWidget(self.stop_button)
         row_one.addStretch()
         list_layout.addLayout(row_one)
 
@@ -297,7 +328,7 @@ class ProxyManagerPage(QWidget):
         list_layout.addLayout(row_two)
 
         self.status_label = QLabel(
-            "Ready. Testing checks an HTTPS connection to api.ipify.org. "
+            "Ready. Testing checks an HTTPS connection to api.ipify.org, one proxy at a time. "
             "A successful test does not guarantee compatibility with every website."
         )
         self.status_label.setObjectName("mutedText")
@@ -318,6 +349,8 @@ class ProxyManagerPage(QWidget):
         card_layout.addWidget(value)
         parent.addWidget(card)
         return value
+
+    # ROTATION
 
     def select_next_working_proxy(self):
         working = [p for p in self.proxies if p.get("status") == "WORKING"]
@@ -340,6 +373,8 @@ class ProxyManagerPage(QWidget):
         self._rotation_index = (self._rotation_index + 1) % len(working)
         self.current_proxy = working[self._rotation_index]["address"]
         return self.current_proxy
+
+    # SAVE / LOAD
 
     def load_proxies(self):
         if not PROXY_FILE.exists():
@@ -365,6 +400,8 @@ class ProxyManagerPage(QWidget):
         temporary.write_text(json.dumps(self.proxies, indent=4), encoding="utf-8")
         temporary.replace(PROXY_FILE)
 
+    # TABLE
+
     def visible_proxy_indexes(self):
         selected_protocol = self.protocol_filter.currentText()
         return [
@@ -376,14 +413,12 @@ class ProxyManagerPage(QWidget):
     def refresh_table(self):
         indexes = self.visible_proxy_indexes() if hasattr(self, "protocol_filter") else list(range(len(self.proxies)))
         self.table.setRowCount(len(indexes))
-        counts = {"WORKING": 0, "FAILED": 0, "UNTESTED": 0}
         for row, index in enumerate(indexes):
             proxy = self.proxies[index]
             status = proxy.get("status", "UNTESTED")
-            if status not in counts:
+            if status not in ("WORKING", "FAILED", "UNTESTED"):
                 status = "UNTESTED"
                 proxy["status"] = status
-            counts[status] += 1
             values = [
                 proxy.get("address", ""),
                 proxy_protocol(proxy.get("address", "")),
@@ -396,12 +431,20 @@ class ProxyManagerPage(QWidget):
                 if column == 0:
                     item.setToolTip(proxy.get("message", ""))
                 self.table.setItem(row, column, item)
+        self.update_stats()
+
+    def update_stats(self):
         self.total_label.setText(str(len(self.proxies)))
         self.working_label.setText(str(sum(p.get("status") == "WORKING" for p in self.proxies)))
         self.failed_label.setText(str(sum(p.get("status") == "FAILED" for p in self.proxies)))
         self.untested_label.setText(str(sum(p.get("status", "UNTESTED") == "UNTESTED" for p in self.proxies)))
 
+    # ADD / IMPORT / REMOVE
+
     def add_proxy(self):
+        if self.is_testing():
+            QMessageBox.information(self, "Testing Running", "Wait for testing to finish or click Stop Testing first.")
+            return
         try:
             address = normalise_proxy(self.proxy_input.text())
         except ValueError as error:
@@ -421,6 +464,9 @@ class ProxyManagerPage(QWidget):
         self.refresh_table()
 
     def import_proxies(self):
+        if self.is_testing():
+            QMessageBox.information(self, "Testing Running", "Wait for testing to finish or click Stop Testing first.")
+            return
         path, _ = QFileDialog.getOpenFileName(
             self, "Import Proxy List", "", "Text Files (*.txt);;All Files (*)"
         )
@@ -465,53 +511,10 @@ class ProxyManagerPage(QWidget):
         rows = {item.row() for item in self.table.selectionModel().selectedRows()}
         return sorted(visible[row] for row in rows if row < len(visible))
 
-    def test_all(self):
-        self.start_testing(list(range(len(self.proxies))))
-
-    def test_filtered(self):
-        self.start_testing(self.visible_proxy_indexes())
-
-    def test_selected(self):
-        indexes = self.selected_indexes()
-        if not indexes:
-            QMessageBox.information(self, "Select Proxies", "Select one or more proxies first.")
-            return
-        self.start_testing(indexes)
-
-    def start_testing(self, indexes):
-        if self.worker and self.worker.isRunning():
-            return
-        if not indexes:
-            self.status_label.setText("There are no matching proxies to test.")
-            return
-        self.test_all_button.setEnabled(False)
-        self.test_selected_button.setEnabled(False)
-        self.test_filtered_button.setEnabled(False)
-        self.status_label.setText(f"Testing {len(indexes)} proxy/proxies...")
-        self.worker = ProxyTestWorker(self.proxies, indexes)
-        self.worker.progress.connect(self.update_test_result)
-        self.worker.finished_count.connect(self.testing_finished)
-        self.worker.start()
-
-    def update_test_result(self, index, working, message):
-        if index >= len(self.proxies):
-            return
-        proxy = self.proxies[index]
-        proxy["status"] = "WORKING" if working else "FAILED"
-        proxy["message"] = message
-        proxy["last_test"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        self.save_proxies()
-        self.refresh_table()
-
-    def testing_finished(self):
-        self.test_all_button.setEnabled(True)
-        self.test_selected_button.setEnabled(True)
-        self.test_filtered_button.setEnabled(True)
-        self.status_label.setText("Proxy testing finished.")
-        self.save_proxies()
-        self.refresh_table()
-
     def remove_broken(self):
+        if self.is_testing():
+            QMessageBox.information(self, "Testing Running", "Wait for testing to finish or click Stop Testing first.")
+            return
         broken = [item for item in self.proxies if item.get("status") == "FAILED"]
         if not broken:
             QMessageBox.information(self, "No Broken Proxies", "There are no failed proxies to remove.")
@@ -529,6 +532,9 @@ class ProxyManagerPage(QWidget):
         self.status_label.setText(f"Removed {len(broken)} failed proxy/proxies.")
 
     def remove_selected(self):
+        if self.is_testing():
+            QMessageBox.information(self, "Testing Running", "Wait for testing to finish or click Stop Testing first.")
+            return
         indexes = set(self.selected_indexes())
         if not indexes:
             QMessageBox.information(self, "Select Proxies", "Select proxies to remove first.")
@@ -545,6 +551,9 @@ class ProxyManagerPage(QWidget):
         self.refresh_table()
 
     def clear_all(self):
+        if self.is_testing():
+            QMessageBox.information(self, "Testing Running", "Wait for testing to finish or click Stop Testing first.")
+            return
         if not self.proxies:
             return
         answer = QMessageBox.question(
@@ -557,3 +566,123 @@ class ProxyManagerPage(QWidget):
         self.save_proxies()
         self.refresh_table()
         self.status_label.setText("All saved proxies have been cleared.")
+
+    # TESTING
+
+    def is_testing(self):
+        return self.worker is not None and self.worker.isRunning()
+
+    def _pick(self, indexes):
+        """Apply the 'only untested' option to a list of proxy indexes."""
+        if self.skip_tested.isChecked():
+            return [i for i in indexes if self.proxies[i].get("status", "UNTESTED") == "UNTESTED"]
+        return list(indexes)
+
+    def test_all(self):
+        self.start_testing(self._pick(range(len(self.proxies))))
+
+    def test_filtered(self):
+        self.start_testing(self._pick(self.visible_proxy_indexes()))
+
+    def test_selected(self):
+        indexes = self.selected_indexes()
+        if not indexes:
+            QMessageBox.information(self, "Select Proxies", "Select one or more proxies first.")
+            return
+        self.start_testing(self._pick(indexes))
+
+    def start_testing(self, indexes):
+        if self.is_testing():
+            self.status_label.setText("Testing is already running.")
+            return
+        indexes = list(indexes)
+        if not indexes:
+            self.status_label.setText("Nothing to test. (If 'Only test untested' is ticked, these may already be tested.)")
+            return
+
+        # Give the worker its own copy so the list can never change under it.
+        jobs = [(index, self.proxies[index]["address"]) for index in indexes]
+
+        self.test_total = len(jobs)
+        self.test_done = 0
+        self.test_working = 0
+        self.progress_bar.setRange(0, self.test_total)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setVisible(True)
+
+        self.set_test_buttons(running=True)
+        self.status_label.setText(f"Testing {self.test_total} proxy/proxies, one at a time...")
+
+        self.worker = ProxyTestWorker(jobs)
+        self.worker.progress.connect(self.update_test_result)
+        self.worker.finished_count.connect(self.testing_finished)
+        self.worker.start()
+
+    def set_test_buttons(self, running):
+        self.test_all_button.setEnabled(not running)
+        self.test_selected_button.setEnabled(not running)
+        self.test_filtered_button.setEnabled(not running)
+        self.stop_button.setEnabled(running)
+
+    def update_test_result(self, index, working, message):
+        if index >= len(self.proxies):
+            return
+        proxy = self.proxies[index]
+        proxy["status"] = "WORKING" if working else "FAILED"
+        proxy["message"] = message
+        proxy["last_test"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        self.test_done += 1
+        if working:
+            self.test_working += 1
+        self.progress_bar.setValue(self.test_done)
+        self.status_label.setText(
+            f"Testing {self.test_done} of {self.test_total}  |  "
+            f"Working so far: {self.test_working}  |  "
+            f"Failed so far: {self.test_done - self.test_working}"
+        )
+
+        if self.test_done % SAVE_EVERY == 0:
+            self.save_proxies()
+            self.refresh_table()
+        else:
+            self.update_stats()
+
+    def stop_testing(self):
+        if not self.is_testing():
+            return
+        self.worker.request_stop()
+        self.stop_button.setEnabled(False)
+        self.status_label.setText("Stopping after the current proxy finishes (max a few seconds)...")
+
+    def testing_finished(self, stopped):
+        self.set_test_buttons(running=False)
+        self.progress_bar.setVisible(False)
+        self.save_proxies()
+        self.refresh_table()
+        if stopped:
+            self.status_label.setText(
+                f"Stopped. Tested {self.test_done} of {self.test_total}. "
+                f"Working: {self.test_working}. Results were saved."
+            )
+        else:
+            self.status_label.setText(
+                f"Finished. Tested {self.test_done}. Working: {self.test_working}. "
+                f"Failed: {self.test_done - self.test_working}."
+            )
+
+    def closeEvent(self, event):
+        """Ask before closing while testing. Stops the worker cleanly."""
+        if self.is_testing():
+            answer = QMessageBox.question(
+                self, "Testing Running",
+                "Proxy testing is still running. Stop testing and close?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.worker.request_stop()
+            self.worker.wait(8000)
+        self.save_proxies()
+        event.accept()
