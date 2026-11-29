@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QFrame, QStackedWidget, QListWidget, QListWidgetItem, QScrollArea,
     QCheckBox, QComboBox, QSpinBox, QFileDialog, QMessageBox, QInputDialog,
 )
-from toolsy_core.secret_store import save_api_key, get_api_key, delete_api_key
 
 PROJECT_PATH = Path(__file__).resolve().parent.parent
 DATA_PATH = PROJECT_PATH / "data"
@@ -97,7 +96,7 @@ CATEGORIES = [
         ("generator_preserve_spelling", "Preserve original spelling", "Keep the first spelling encountered when finding duplicates.", "bool", None, True),
         ("generator_auto_copy", "Automatically copy generated names", "Optional generator preference; not connected to existing generator actions.", "bool", None, True),
     ]),
-    ("Checker", "Check formatting locally and look for exact matches in public Xbox profiles.", [
+    ("Checker", "Validate gamertag formatting locally. Online Xbox availability checks are not connected.", [
         ("checker_auto_save", "Automatically save checked names", "Preference only; checker storage is not changed by this setting.", "bool", None, True),
         ("checker_remember_filters", "Remember previous filters", "Save a future filter preference.", "bool", None, True),
         ("checker_organise", "Automatically organise results", "Display preference.", "bool", None, True),
@@ -284,9 +283,7 @@ class SettingsPage(QWidget):
                 self._storage_info(page_layout)
             for row in rows:
                 page_layout.addWidget(self._setting_row(row))
-            if name == "Checker":
-                self._profile_lookup_settings(page_layout)
-            elif name == "General":
+            if name == "General":
                 reset = QPushButton("Reset Settings to Defaults")
                 reset.clicked.connect(self.reset_settings)
                 page_layout.addWidget(reset)
@@ -317,7 +314,7 @@ class SettingsPage(QWidget):
                 app_name.setObjectName("aboutTitle")
                 status = QLabel("In development")
                 status.setObjectName("aboutStatus")
-                details = QLabel("Toolsy is still in development. Optional OpenXBL profile lookup can find exact public profiles, but cannot confirm availability. No name is marked available. Expect bugs while development continues.")
+                details = QLabel("Toolsy is still in development. Name checks validate formatting only and do not verify Xbox availability. Expect bugs while development continues.")
                 details.setObjectName("mutedText")
                 details.setWordWrap(True)
                 for item in (app_name, status, details):
@@ -391,81 +388,6 @@ class SettingsPage(QWidget):
     def _open_discord_invite(self, value):
         if self._is_discord_invite(value):
             QDesktopServices.openUrl(QUrl(value.strip()))
-
-    def _profile_lookup_settings(self, layout):
-        card = QFrame()
-        card.setObjectName("settingsCard")
-        box = QVBoxLayout(card)
-        box.setContentsMargins(14, 12, 14, 12)
-        box.setSpacing(8)
-        heading = QLabel("Public Xbox profile lookup")
-        heading.setObjectName("settingsLabel")
-        details = QLabel(
-            "Uses the unofficial third-party OpenXBL service to search public profiles. "
-            "An exact profile match is marked TAKEN; "
-            "no match is UNKNOWN, never AVAILABLE. Each gamertag is sent to OpenXBL, which "
-            "records API request logs. Free keys allow 150 requests per hour."
-        )
-        details.setObjectName("mutedText")
-        details.setWordWrap(True)
-        box.addWidget(heading)
-        box.addWidget(details)
-
-        actions = QHBoxLayout()
-        self.profile_key_input = QLineEdit()
-        self.profile_key_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.profile_key_input.setPlaceholderText("Paste your OpenXBL API key")
-        self.profile_key_input.setAccessibleName("OpenXBL API key")
-        actions.addWidget(self.profile_key_input, 1)
-        save_button = QPushButton("Save Key Securely")
-        save_button.clicked.connect(self._save_profile_key)
-        actions.addWidget(save_button)
-        clear_button = QPushButton("Remove Key")
-        clear_button.clicked.connect(self._remove_profile_key)
-        actions.addWidget(clear_button)
-        box.addLayout(actions)
-
-        links = QHBoxLayout()
-        get_key = QPushButton("Get a Free OpenXBL Key ↗")
-        get_key.setObjectName("aboutAction")
-        get_key.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://xbl.io/dashboard"))
-        )
-        links.addWidget(get_key)
-        self.profile_key_status = QLabel()
-        self.profile_key_status.setObjectName("mutedText")
-        links.addWidget(self.profile_key_status, 1)
-        box.addLayout(links)
-        layout.addWidget(card)
-        self._refresh_profile_key_status()
-
-    def _refresh_profile_key_status(self):
-        try:
-            saved = bool(get_api_key())
-        except OSError as error:
-            saved = False
-            message = f"Secure key storage unavailable: {error}"
-        else:
-            message = "An API key is stored in Windows Credential Manager." if saved else "No API key saved."
-        self.profile_key_status.setText(message)
-
-    def _save_profile_key(self):
-        try:
-            save_api_key(self.profile_key_input.text())
-        except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "Could not save API key", str(error))
-            return
-        self.profile_key_input.clear()
-        self._refresh_profile_key_status()
-
-    def _remove_profile_key(self):
-        try:
-            delete_api_key()
-        except OSError as error:
-            QMessageBox.warning(self, "Could not remove API key", str(error))
-            return
-        self.profile_key_input.clear()
-        self._refresh_profile_key_status()
 
     def _setting_row(self, row):
         key, title, description, kind, choices, enabled = row
