@@ -2,16 +2,16 @@
 
 THEMES = {
     "Dark": {
-        "background": "#111722", "sidebar": "#151D2A", "surface": "#1A2432",
-        "surface_alt": "#202C3B", "text": "#E9EEF5", "muted": "#9AA8B8",
-        "accent": "#7A8CFF", "accent_text": "#101426", "border": "#2B394B",
-        "hover": "#253247", "selection": "#303A62",
+        "background": "#101722", "sidebar": "#131D2A", "surface": "#182434",
+        "surface_alt": "#202D3E", "text": "#EEF2F7", "muted": "#A3B0C0",
+        "accent": "#78A9F8", "accent_text": "#0E1928", "border": "#2B3A4C",
+        "hover": "#26374B", "selection": "#263E5A",
     },
     "Light": {
-        "background": "#E9EDF2", "sidebar": "#E2E7ED", "surface": "#F0F2F5",
-        "surface_alt": "#E6EAF0", "text": "#202A38", "muted": "#657386",
-        "accent": "#5269D8", "accent_text": "#FFFFFF", "border": "#D2D9E2",
-        "hover": "#DDE3EA", "selection": "#D6DDF4",
+        "background": "#E9EDF2", "sidebar": "#E2E7EE", "surface": "#F2F4F7",
+        "surface_alt": "#E7EBF0", "text": "#202A38", "muted": "#637184",
+        "accent": "#466BC4", "accent_text": "#FFFFFF", "border": "#D1D8E1",
+        "hover": "#DCE3EB", "selection": "#D3DDF1",
     },
     "Executive": {
         "background": "#171716", "sidebar": "#1C1C1A", "surface": "#242321",
@@ -57,15 +57,21 @@ def stylesheet(theme="Dark", density="Comfortable", font="Segoe UI", font_size=1
         #panel, #statCard, #settingsCard, #aboutCard {{ background: {colors['surface']};
             border: 1px solid {colors['border']}; border-radius: 12px; }}
         #settingsLabel {{ color: {colors['text']}; font-weight: 600; }}
+        #settingsCategories {{ background: {colors['sidebar']}; border: 1px solid {colors['border']}; border-radius: 10px; }}
+        #settingsCategories::item {{ padding: 8px 10px; border-radius: 7px; }}
+        #settingsCategories::item:selected {{ background: {colors['selection']}; color: {colors['text']}; }}
         #aboutTitle {{ color: {colors['text']}; font-size: {round(font_size * 1.25)}pt; font-weight: 700; }}
         #aboutStatus {{ color: {colors['accent']}; font-weight: 650; }}
+        #aboutSectionLabel {{ color: {colors['muted']}; font-size: {round(font_size * 0.85)}pt; font-weight: 650; }}
         QPushButton {{ background: {colors['surface_alt']}; color: {colors['text']};
-            border: 1px solid {colors['border']}; border-radius: 8px; padding: {pad}; font-weight: 550; }}
+            border: 1px solid {colors['border']}; border-radius: 8px; padding: {pad}; min-height: 18px; font-weight: 600; }}
         QPushButton:hover {{ background: {colors['hover']}; border-color: {colors['accent']}; }}
         QPushButton:pressed {{ background: {colors['selection']}; }}
         QPushButton:disabled {{ color: {colors['muted']}; }}
         QPushButton#accentButton {{ background: {colors['accent']}; color: {colors['accent_text']};
             border: 0; font-weight: 650; }}
+        QPushButton#accentButton:hover {{ background: {colors['accent']}; }}
+        QPushButton#aboutAction {{ background: {colors['surface_alt']}; }}
         QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {{
             background: {colors['surface_alt']}; color: {colors['text']};
             border: 1px solid {colors['border']}; border-radius: 8px; padding: {pad};
@@ -98,10 +104,25 @@ def apply_theme(app, settings, window=None):
     base_size = int(settings.get("font_size", 10))
     scale = int(settings.get("interface_scale", 100))
     effective_size = max(8, min(20, round(base_size * scale / 100)))
+    theme = settings.get("theme", "Dark")
     app.setStyleSheet(stylesheet(
         settings.get("theme", "Dark"),
         settings.get("density", "Comfortable"),
         settings.get("font", "Segoe UI"),
         effective_size,
     ))
+    shadow_alpha = 30 if theme in ("Dark", "Executive") else 18
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QGraphicsDropShadowEffect
+
+    for widget in app.allWidgets():
+        if widget.objectName() not in {"panel", "statCard", "settingsCard", "aboutCard"}:
+            continue
+        effect = widget.graphicsEffect()
+        if not isinstance(effect, QGraphicsDropShadowEffect):
+            effect = QGraphicsDropShadowEffect(widget)
+            widget.setGraphicsEffect(effect)
+        effect.setBlurRadius(18)
+        effect.setOffset(0, 3)
+        effect.setColor(QColor(0, 0, 0, shadow_alpha))
     return "Standard window appearance is active."

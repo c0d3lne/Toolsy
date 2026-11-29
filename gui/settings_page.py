@@ -6,8 +6,8 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtCore import Qt, Signal, QUrl
+from PySide6.QtGui import QFontDatabase, QDesktopServices
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
     QFrame, QStackedWidget, QListWidget, QListWidgetItem, QScrollArea,
@@ -26,7 +26,7 @@ DEFAULTS = {
     "confirm_before_closing": False, "confirm_before_deleting": True,
     "confirm_before_clearing": True, "remember_window_size": True,
     "remember_window_position": True, "compact_mode": False,
-    "theme": "Dark", "font": "Segoe UI",
+    "theme": "Dark", "font": "Segoe UI", "discord_url": "",
     "font_size": 10, "interface_scale": 100, "density": "Comfortable",
     "watch_auto_monitor": False, "watch_check_startup": False,
     "watch_check_new": False, "watch_available_notifications": False,
@@ -258,7 +258,7 @@ class SettingsPage(QWidget):
         outer.addWidget(self.results)
 
         body = QHBoxLayout()
-        body.setSpacing(14)
+        body.setSpacing(12)
         self.category_list = QListWidget()
         self.category_list.setObjectName("settingsCategories")
         self.category_list.setFixedWidth(205)
@@ -270,8 +270,9 @@ class SettingsPage(QWidget):
             scroll.setFrameShape(QFrame.Shape.NoFrame)
             page = QWidget()
             page_layout = QVBoxLayout(page)
-            page_layout.setContentsMargins(4, 4, 8, 12)
-            page_layout.setSpacing(10)
+            page_layout.setContentsMargins(3, 3, 8, 8)
+            page_layout.setSpacing(6)
+            page_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
             heading = QLabel(name)
             heading.setObjectName("settingsHeading")
             desc = QLabel(description)
@@ -297,17 +298,13 @@ class SettingsPage(QWidget):
                 history.clicked.connect(self.view_notification_history)
                 page_layout.addWidget(history)
             elif name == "Updates":
-                version = QLabel(f"Current version: {VERSION}\nAutomatic updates are disabled. No release feed or Discord invite is configured.")
+                version = QLabel(f"Current version: {VERSION}\nAutomatic updates are disabled. No release feed is configured.")
                 version.setObjectName("mutedText")
                 version.setWordWrap(True)
                 page_layout.addWidget(version)
                 check = QPushButton("Check for Updates")
                 check.clicked.connect(lambda: QMessageBox.information(self, "Updates", "No update service is configured. Toolsy will not update itself."))
                 page_layout.addWidget(check)
-                discord = QPushButton("Open Toolsy Discord")
-                discord.setEnabled(False)
-                discord.setToolTip("No Discord invite URL is configured in the project.")
-                page_layout.addWidget(discord)
             elif name == "About Toolsy":
                 about = QFrame()
                 about.setObjectName("aboutCard")
@@ -316,15 +313,58 @@ class SettingsPage(QWidget):
                 about_layout.setSpacing(9)
                 app_name = QLabel("Toolsy")
                 app_name.setObjectName("aboutTitle")
-                developer = QLabel("Developer: C0d3lne")
-                developer.setObjectName("settingsLabel")
                 status = QLabel("In development")
                 status.setObjectName("aboutStatus")
-                details = QLabel("Toolsy is still a work in progress. No API is currently connected, so name checks do not verify Xbox availability. Expect bugs while development continues.")
+                details = QLabel("Toolsy is still a work in progress. No API is connected, so name checks do not verify Xbox availability. Expect bugs while development continues.")
                 details.setObjectName("mutedText")
                 details.setWordWrap(True)
-                for item in (app_name, developer, status, details):
+                for item in (app_name, status, details):
                     about_layout.addWidget(item)
+
+                links = QHBoxLayout()
+                links.setSpacing(10)
+                github_button = QPushButton("GitHub  ↗")
+                github_button.setObjectName("aboutAction")
+                github_button.setCursor(Qt.CursorShape.PointingHandCursor)
+                github_button.clicked.connect(
+                    lambda: QDesktopServices.openUrl(QUrl("https://github.com/c0d3lne"))
+                )
+                links.addWidget(github_button)
+                links.addStretch(1)
+                about_layout.addSpacing(5)
+                about_layout.addWidget(QLabel("Developer: c0d3lne"))
+                about_layout.addLayout(links)
+
+                discord_label = QLabel("Discord invite")
+                discord_label.setObjectName("aboutSectionLabel")
+                about_layout.addWidget(discord_label)
+                discord_row = QHBoxLayout()
+                discord_row.setSpacing(10)
+                discord_input = QLineEdit(str(self.settings.get("discord_url", "")))
+                discord_input.setPlaceholderText("https://discord.gg/your-invite")
+                discord_button = QPushButton("Open Discord  ↗")
+                discord_button.setObjectName("aboutAction")
+                discord_button.setCursor(Qt.CursorShape.PointingHandCursor)
+                discord_button.setEnabled(self._is_discord_invite(discord_input.text()))
+                discord_input.textChanged.connect(
+                    lambda value, button=discord_button:
+                    button.setEnabled(self._is_discord_invite(value))
+                )
+                discord_input.editingFinished.connect(
+                    lambda field=discord_input:
+                    self._set("discord_url", field.text().strip())
+                )
+                discord_button.clicked.connect(
+                    lambda _=False, field=discord_input:
+                    self._open_discord_invite(field.text())
+                )
+                discord_row.addWidget(discord_input, 1)
+                discord_row.addWidget(discord_button)
+                about_layout.addLayout(discord_row)
+                self.controls["discord_url"] = discord_input
+                self.entries["discord_url"] = (
+                    "Discord invite", "Set a Discord invite URL.", about
+                )
                 page_layout.addWidget(about)
             scroll.setWidget(page)
             self.category_pages.append((page, scroll))
@@ -335,12 +375,27 @@ class SettingsPage(QWidget):
         body.addWidget(self.stack, 1)
         outer.addLayout(body, 1)
 
+    @staticmethod
+    def _is_discord_invite(value):
+        url = QUrl(str(value).strip())
+        host = url.host().lower()
+        path = url.path().strip("/").split("/")
+        if url.scheme() != "https":
+            return False
+        if host == "discord.gg":
+            return bool(path and path[0])
+        return host == "discord.com" and len(path) >= 2 and path[0] == "invite" and bool(path[1])
+
+    def _open_discord_invite(self, value):
+        if self._is_discord_invite(value):
+            QDesktopServices.openUrl(QUrl(value.strip()))
+
     def _setting_row(self, row):
         key, title, description, kind, choices, enabled = row
         card = QFrame()
         card.setObjectName("settingsCard")
         box = QHBoxLayout(card)
-        box.setContentsMargins(14, 10, 14, 10)
+        box.setContentsMargins(14, 7, 14, 7)
         box.setSpacing(12)
         words = QVBoxLayout()
         label = QLabel(title)
